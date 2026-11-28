@@ -48,6 +48,18 @@ CATEGORIES = {
 }
 
 
+APP_FIELDS = ("name", "icon")
+
+
+def keep_app_fields(app_info: dict[str, Any]) -> dict[str, Any]:
+    """
+    The parts of an app's product info that items use, its name and icon. Steam's full product info, with depots,
+    configs and translations, takes about 30 KB per app in memory, around 470 MB for every app with items.
+    """
+    common = app_info.get("common") or {}
+    return {"common": {field: common.get(field) for field in APP_FIELDS}}
+
+
 class SteamFetcher:
     """
     Fetches Steam item data from the points shop API.
@@ -114,7 +126,7 @@ class SteamFetcher:
                     app_info = apps_data.get(app_id)
 
                     if app_info:
-                        self.apps[app_id] = app_info
+                        self.apps[app_id] = keep_app_fields(app_info)
 
                 return
 
@@ -218,8 +230,8 @@ class SteamFetcher:
             if product_info and "apps" in product_info:
                 app_info = product_info["apps"].get(app_id)
                 if app_info:
-                    self.apps[app_id] = app_info
-                    return app_info
+                    self.apps[app_id] = keep_app_fields(app_info)
+                    return self.apps[app_id]
 
         except (Exception, Timeout):
             pass
