@@ -2,6 +2,7 @@
 Utility functions for image processing and analysis.
 """
 import logging
+import threading
 from io import BytesIO
 
 import av
@@ -12,6 +13,7 @@ from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 FRAME_SIZE = 448
+MAX_VIDEOS_AT_ONCE = 2
 
 _session = requests.Session()
 _retry_policy = Retry(
@@ -27,6 +29,7 @@ _adapter = HTTPAdapter(max_retries=_retry_policy,
                        pool_connections=32, pool_maxsize=64)
 _session.mount("http://", _adapter)
 _session.mount("https://", _adapter)
+_videos = threading.BoundedSemaphore(MAX_VIDEOS_AT_ONCE)
 
 
 def download_image(url: str) -> Image.Image | None:
@@ -91,7 +94,10 @@ def spread_indices(total: int, count: int) -> list[int]:
 
 def get_video_frames(url: str, count: int) -> list[Image.Image]:
     """
-    Downloads a video and returns frames spread evenly over its length.
+    Downloads a video and returns frames spread evenly over its length. Only a couple of videos are downloaded and
+    decoded at once, since each one holds the whole video and its decoder in memory. The video is decoded once: every
+    few frames are kept, at most twice as many as asked for, and the gap between kept frames doubles each time that
+    fills up, so the frames picked from them are spread over the whole video.
 
     Args:
         url (str): The URL of the video.
@@ -100,33 +106,35 @@ def get_video_frames(url: str, count: int) -> list[Image.Image]:
     Returns:
         list[Image.Image]: The frames, empty if the video could not be downloaded or decoded.
     """
-    try:
-        response = _session.get(url, timeout=60)
-        response.raise_for_status()
+    if count <= 0:
+        return []
 
-        with av.open(BytesIO(response.content)) as container:
-            total = sum(1 for _ in container.decode(video=0))
+    with _videos:
+        try:
+            response = _session.get(url, timeout=60)
+            response.raise_for_status()
 
-        wanted = set(spread_indices(total, count))
-        frames: list[Image.Image] = []
-
-        with av.open(BytesIO(response.content)) as container:
-            for index, frame in enumerate(container.decode(video=0)):
-                if index in wanted:
+            kept: list[Image.Image] = []
+            step = 1
+            with av.open(BytesIO(response.content)) as container:
+                for index, frame in enumerate(container.decode(video=0)):
+                    if index % step:
+                        continue
                     image = frame.to_image()
                     image.thumbnail((FRAME_SIZE, FRAME_SIZE))
-                    frames.append(image)
-                if len(frames) == len(wanted):
-                    break
+                    kept.append(image)
+                    if len(kept) > 2 * count:
+                        kept = kept[::2]
+                        step *= 2
 
-        return frames
+            return [kept[index] for index in spread_indices(len(kept), count)]
 
-    except requests.RequestException as e:
-        logger.warning("Request error downloading video from %s: %s", url, e)
-        return []
-    except (av.FFmpegError, IndexError, ValueError) as e:
-        logger.warning("Error decoding video from %s: %s", url, e)
-        return []
+        except requests.RequestException as e:
+            logger.warning("Request error downloading video from %s: %s", url, e)
+            return []
+        except (av.FFmpegError, IndexError, ValueError) as e:
+            logger.warning("Error decoding video from %s: %s", url, e)
+            return []
 
 
 def read_animation(image: Image.Image, count: int) -> tuple[Image.Image, list[Image.Image], bool]:
