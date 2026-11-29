@@ -36,6 +36,7 @@ services:
     environment:
       - DATABASE_URL=${DATABASE_URL:?}
       - COLLECTION_NAME=${COLLECTION_NAME:-Steam-Style-Items}
+      - APPS_COLLECTION_NAME=${APPS_COLLECTION_NAME:-Steam-Style-Apps}
       - DEVICE=${DEVICE:-cpu}
       - MODEL_NAME=${MODEL_NAME:-google/siglip2-base-patch16-224}
       - INGESTION_INTERVAL_SECONDS=${INGESTION_INTERVAL_SECONDS:-3600}

@@ -48,16 +48,21 @@ CATEGORIES = {
 }
 
 
-APP_FIELDS = ("name", "icon")
+APP_FIELDS = ("name", "icon", "type")
 
 
 def keep_app_fields(app_info: dict[str, Any]) -> dict[str, Any]:
     """
-    The parts of an app's product info that items use, its name and icon. Steam's full product info, with depots,
-    configs and translations, takes about 30 KB per app in memory, around 470 MB for every app with items.
+    The parts of an app's product info that are used: its name and icon for items, and its type and content
+    descriptors for the apps collection. Steam's full product info, with depots, configs and translations, takes about
+    30 KB per app in memory, around 470 MB for every app with items. Steam lists content descriptors as a map of
+    numbers in strings, like {"0": "1", "1": "3"}, kept here as a sorted list of numbers.
     """
     common = app_info.get("common") or {}
-    return {"common": {field: common.get(field) for field in APP_FIELDS}}
+    kept = {field: common.get(field) for field in APP_FIELDS}
+    descriptors = (common.get("content_descriptors") or {}).values()
+    kept["content_descriptors"] = sorted({int(value) for value in descriptors if str(value).isdigit()})
+    return {"common": kept}
 
 
 class SteamFetcher:

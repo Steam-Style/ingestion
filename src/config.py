@@ -4,6 +4,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     DATABASE_URL: str = "http://qdrant:6333"
     COLLECTION_NAME: str = "Steam-Style-Items"
+    APPS_COLLECTION_NAME: str = "Steam-Style-Apps"
     MODEL_NAME: str = "google/siglip2-base-patch16-224"
     IMAGE_EMBEDDING_DIM: int = 768
     IMAGE_EMBEDDING_BATCH_SIZE: int = 16

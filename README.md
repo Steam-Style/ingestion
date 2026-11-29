@@ -32,6 +32,8 @@ Each point's ID is the item's Points Shop ID. It has three vectors:
 
 The payload has the item (`item.*`), its game (`app.*`), links to Steam (`urls.*`) and dates (`timestamps.*`), plus `profile` for game profiles. `item.neutral` is the share of the picture without color, from 0 to 1.
 
+A second collection, without vectors, has one point per game with items: its `name`, its `type`, like `Game`, or `Config` for Steam's sale events, and the `content_descriptors` Steam gives it, like `3` for Adult Only Sexual Content. Only games that changed are written.
+
 ## Running
 
 You need Docker with Docker Compose.
@@ -60,6 +62,7 @@ Set these as environment variables.
 | ---------------------------- | ------------------------------------------- | ---------------------------------------------------------- |
 | `DATABASE_URL`               | required                                    | Where Qdrant is                                            |
 | `COLLECTION_NAME`            | `Steam-Style-Items`                         | The collection to fill, created if it doesn't exist        |
+| `APPS_COLLECTION_NAME`       | `Steam-Style-Apps`                          | The collection of games, created if it doesn't exist       |
 | `DEVICE`                     | `cpu`                                       | Where the model runs, like `cuda`                          |
 | `MODEL_NAME`                 | `google/siglip2-base-patch16-224`           | The embedding model, must match the API's                  |
 | `INGESTION_INTERVAL_SECONDS` | `3600`                                      | Time between runs                                          |

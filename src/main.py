@@ -163,15 +163,16 @@ def scroll_points(
     client: QdrantClient,
     scroll_filter: models.Filter | None = None,
     with_payload: bool | list[str] = False,
+    collection_name: str = settings.COLLECTION_NAME,
 ) -> Iterator[models.Record]:
     """
-    Iterates over every point in the collection that matches the filter.
+    Iterates over every point in the collection that matches the filter, the items collection unless another is named.
     """
     offset: models.ExtendedPointId | None = None
 
     while True:
         points, offset = client.scroll(
-            collection_name=settings.COLLECTION_NAME,
+            collection_name=collection_name,
             scroll_filter=scroll_filter,
             limit=1000,
             offset=offset,
@@ -519,6 +520,48 @@ def update_listing_state(
         sum(len(item_ids) for item_ids in profile_changes.values()))
 
 
+def update_apps(client: QdrantClient, apps: dict[Any, dict[str, Any]]) -> None:
+    """
+    Keeps the apps collection up to date: one point per app with listed items, holding its name, its type, like Game or
+    Config for Steam's sale events, and the content descriptors Steam gives it, which the API uses to leave out adult
+    content. The collection has no vectors, so writing to it is cheap, and only apps that changed are written. Apps that
+    no longer have listed items stay, since their items do too.
+    """
+    if not client.collection_exists(collection_name=settings.APPS_COLLECTION_NAME):
+        client.create_collection(collection_name=settings.APPS_COLLECTION_NAME, vectors_config={})
+
+    wanted: dict[int, dict[str, Any]] = {}
+    for app_id, info in apps.items():
+        if not isinstance(app_id, int):
+            continue
+        common = (info or {}).get("common") or {}
+        wanted[app_id] = {
+            "id": app_id,
+            "name": common.get("name"),
+            "type": common.get("type"),
+            "content_descriptors": common.get("content_descriptors") or [],
+        }
+
+    stored = {
+        int(point.id): point.payload or {}
+        for point in scroll_points(client, with_payload=True, collection_name=settings.APPS_COLLECTION_NAME)
+    }
+    changed = [
+        models.PointStruct(id=app_id, vector={}, payload=payload)
+        for app_id, payload in wanted.items()
+        if stored.get(app_id) != payload
+    ]
+
+    for start in range(0, len(changed), AVAILABILITY_BATCH_SIZE):
+        client.upsert(
+            collection_name=settings.APPS_COLLECTION_NAME,
+            points=changed[start:start + AVAILABILITY_BATCH_SIZE],
+            wait=True,
+        )
+
+    logger.info("Updated %d of %d apps", len(changed), len(wanted))
+
+
 def run_cycle(client: QdrantClient, fetcher: SteamFetcher, executor: ThreadPoolExecutor) -> None:
     """
     Walks through every page of the points shop once, indexes new or updated items and updates which items are
@@ -554,6 +597,11 @@ def run_cycle(client: QdrantClient, fetcher: SteamFetcher, executor: ThreadPoolE
                 uploaded)
 
     update_listing_state(client, listed, fetcher.total_count, separately_sold, game_profiles)
+
+    try:
+        update_apps(client, fetcher.apps)
+    except Exception:
+        logger.exception("Could not update the apps collection")
 
 
 def main() -> None:
