@@ -373,7 +373,9 @@ class SteamFetcher:
             "app": {
                 "id": app_id,
                 "name": app_name,
-                "icon": app_icon_url
+                "icon": app_icon_url,
+                "type": common_info.get("type"),
+                "content_descriptors": common_info.get("content_descriptors") or [],
             },
             "urls": {
                 "market": {

@@ -38,6 +38,7 @@ GAME_PROFILE_CLASS = 8
 PAYLOAD_INDEXES: dict[str, models.PayloadSchemaType | models.TextIndexParams] = {
     "timestamps.created_at": models.PayloadSchemaType.DATETIME,
     "timestamps.updated_at": models.PayloadSchemaType.DATETIME,
+    "timestamps.added_at": models.PayloadSchemaType.DATETIME,
     "item.animated": models.PayloadSchemaType.BOOL,
     "item.transparent": models.PayloadSchemaType.BOOL,
     "item.tiled": models.PayloadSchemaType.BOOL,
@@ -185,15 +186,18 @@ def scroll_points(
             return
 
 
-def get_indexed_items(client: QdrantClient) -> dict[int, str | None]:
+def get_indexed_items(client: QdrantClient) -> tuple[dict[int, str | None], dict[int, str | None]]:
     """
-    Retrieves the Steam update timestamp of every item already stored in the database.
+    Retrieves the Steam update timestamp of every item that doesn't need indexing again, and when every stored item
+    was first added, None for items stored before that was recorded.
     """
     indexed: dict[int, str | None] = {}
+    added: dict[int, str | None] = {}
 
     for point in scroll_points(client, with_payload=["timestamps"]):
-        payload = point.payload or {}
-        indexed[int(point.id)] = payload.get("timestamps", {}).get("updated_at")
+        timestamps = (point.payload or {}).get("timestamps", {})
+        indexed[int(point.id)] = timestamps.get("updated_at")
+        added[int(point.id)] = timestamps.get("added_at")
 
     missing_profiles = models.Filter(
         must=[
@@ -208,7 +212,7 @@ def get_indexed_items(client: QdrantClient) -> dict[int, str | None]:
     for point in scroll_points(client, scroll_filter=missing_profiles):
         indexed.pop(int(point.id), None)
 
-    return indexed
+    return indexed, added
 
 
 def get_download_candidates(
@@ -216,12 +220,16 @@ def get_download_candidates(
     definitions: list[dict[str, Any]],
     indexed: dict[int, str | None],
     separately_sold: set[int] | None = None,
+    added: dict[int, str | None] | None = None,
 ) -> list[DownloadCandidate]:
     """
     Maps a page of item definitions and keeps the items that are new or were updated since they were indexed.
-    Items are marked as sold on their own when they're in separately_sold, or always when it isn't known.
+    Items are marked as sold on their own when they're in separately_sold, or always when it isn't known. With added,
+    the stored items and when they were first added, items get added_at: kept from before for stored items, and now for
+    items that aren't stored yet. Without it, like when backfilling old items, it's left out.
     """
     candidates: list[DownloadCandidate] = []
+    now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
     for definition in definitions:
         try:
@@ -237,6 +245,8 @@ def get_download_candidates(
                 continue
 
             item["sold_separately"] = separately_sold is None or item_id in separately_sold
+            if added is not None:
+                payload["timestamps"]["added_at"] = added.get(item_id, now)
 
             images = item["assets"]["images"]
             image_url = images["small"] or images["large"]
@@ -354,11 +364,12 @@ def ingest_page(
     indexed: dict[int, str | None],
     separately_sold: set[int] | None = None,
     with_frames: bool = False,
+    added: dict[int, str | None] | None = None,
 ) -> int:
     """
     Downloads, embeds and uploads the new or updated items of a page in small batches.
     """
-    candidates = get_download_candidates(fetcher, definitions, indexed, separately_sold)
+    candidates = get_download_candidates(fetcher, definitions, indexed, separately_sold, added)
     batch_size = max(1, settings.IMAGE_EMBEDDING_BATCH_SIZE)
     uploaded = 0
 
@@ -571,7 +582,7 @@ def run_cycle(client: QdrantClient, fetcher: SteamFetcher, executor: ThreadPoolE
     with_frames = has_frames_vector(client)
     if not with_frames:
         logger.warning("The collection has no frames vector, recreate it to search all frames of animated items")
-    indexed = get_indexed_items(client)
+    indexed, added = get_indexed_items(client)
     logger.info("Found %d indexed items in the database", len(indexed))
 
     fetcher.reset()
@@ -590,7 +601,7 @@ def run_cycle(client: QdrantClient, fetcher: SteamFetcher, executor: ThreadPoolE
                       for definition in definitions if definition.get("defid") is not None)
         game_profiles.update(game_profile_parts(definitions))
         uploaded += ingest_page(client, fetcher, executor,
-                                definitions, indexed, separately_sold, with_frames)
+                                definitions, indexed, separately_sold, with_frames, added)
         write_heartbeat()
 
     logger.info("Ingestion cycle finished, indexed %d new or updated items",

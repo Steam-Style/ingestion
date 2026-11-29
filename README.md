@@ -30,7 +30,7 @@ Each point's ID is the item's Points Shop ID. It has three vectors:
 | `color`  | 216                | Color histogram over 24 hues, 3 saturations and 3 brightnesses                        |
 | `frames` | 768 for each frame | SigLIP 2 embedding of each frame of animated items, and of the picture for still ones |
 
-The payload has the item (`item.*`), its game (`app.*`), links to Steam (`urls.*`) and dates (`timestamps.*`), plus `profile` for game profiles. `item.neutral` is the share of the picture without color, from 0 to 1.
+The payload has the item (`item.*`), its game (`app.*`), links to Steam (`urls.*`) and dates (`timestamps.*`), plus `profile` for game profiles. `item.neutral` is the share of the picture without color, from 0 to 1. `timestamps.added_at` is when the ingestion first stored the item, and `app.type` and `app.content_descriptors` come from Steam's app info.
 
 A second collection, without vectors, has one point per game with items: its `name`, its `type`, like `Game`, or `Config` for Steam's sale events, and the `content_descriptors` Steam gives it, like `3` for Adult Only Sexual Content. Only games that changed are written.
 
