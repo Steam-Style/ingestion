@@ -54,7 +54,7 @@ def download_image(url: str) -> Image.Image | None:
     except requests.RequestException as e:
         logger.warning("Request error downloading image from %s: %s", url, e)
         return None
-    except (Image.UnidentifiedImageError, OSError) as e:
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
         logger.warning("Error decoding image from %s: %s", url, e)
         return None
 
