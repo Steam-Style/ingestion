@@ -567,7 +567,8 @@ def find_event_art(
     New titled artwork for Steam's events, by app, saved so the site can keep showing it after an event ends. A
     seasonal sale's comes from the front page while the sale is on. Other events, like fests and the Steam Awards, get
     the picture of the page their store page leads to, looked up until one is found, since those pages can change or
-    go away later.
+    go away later. A picture found for more than one event, like that of a page a yearly fest reuses, is no one
+    event's and is left out.
     """
     events: dict[int, str] = {}
     for app_id, info in apps.items():
@@ -587,10 +588,29 @@ def find_event_art(
         if image:
             art[app_id] = image
 
+    owners: dict[str, set[int]] = {}
+    for app_id, payload in stored.items():
+        if image := payload.get("share_image"):
+            owners.setdefault(image, set()).add(app_id)
     for app_id, image in art.items():
-        if stored.get(app_id, {}).get("share_image") != image:
+        owners.setdefault(image, set()).add(app_id)
+    for app_id, image in list(art.items()):
+        if len(owners[image]) > 1:
+            logger.info("Left out the artwork of %s, other events have it too: %s", events[app_id], image)
+            del art[app_id]
+        elif stored.get(app_id, {}).get("share_image") != image:
             logger.info("Found the artwork of %s: %s", events[app_id], image)
     return art
+
+
+def stored_apps(client: QdrantClient) -> dict[int, dict[str, Any]]:
+    """
+    The stored details of every app in the apps collection, by app ID.
+    """
+    return {
+        int(point.id): point.payload or {}
+        for point in scroll_points(client, with_payload=True, collection_name=settings.APPS_COLLECTION_NAME)
+    }
 
 
 def update_apps(client: QdrantClient, fetcher: SteamFetcher) -> None:
@@ -599,16 +619,14 @@ def update_apps(client: QdrantClient, fetcher: SteamFetcher) -> None:
     Config for Steam's sale events, and the content descriptors Steam gives it, which the API uses to leave out adult
     content. Events also keep their titled artwork once it's found, and the day they started when it was set by hand
     for past events whose items don't tell it. The collection has no vectors, so writing to it is cheap, and only apps
-    that changed are written. Apps that no longer have listed items stay, since their items do too.
+    that changed are written. Apps that no longer have listed items stay, since their items do too. The apps are read
+    again after looking for artwork, which takes minutes, so artwork or days set by hand in the meantime are kept.
     """
     if not client.collection_exists(collection_name=settings.APPS_COLLECTION_NAME):
         client.create_collection(collection_name=settings.APPS_COLLECTION_NAME, vectors_config={})
 
-    stored = {
-        int(point.id): point.payload or {}
-        for point in scroll_points(client, with_payload=True, collection_name=settings.APPS_COLLECTION_NAME)
-    }
-    art = find_event_art(fetcher, fetcher.apps, stored)
+    art = find_event_art(fetcher, fetcher.apps, stored_apps(client))
+    stored = stored_apps(client)
 
     wanted: dict[int, dict[str, Any]] = {}
     for app_id, info in fetcher.apps.items():

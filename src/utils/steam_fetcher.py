@@ -26,7 +26,10 @@ CDN_BASE_URL = "https://shared.fastly.steamstatic.com/community_assets/images"
 PROFILE_THEMES_CSS_URL = "https://community.fastly.steamstatic.com/public/css/skin_1/profilev2.css"
 STORE_FRONT_URL = "https://store.steampowered.com/"
 STORE_APP_URL = "https://store.steampowered.com/app/{app_id}/"
-DEFAULT_SHARE_IMAGE = "store/home/store_home_share"
+GENERIC_SHARE_IMAGES = (
+    "store/home/store_home_share",
+    "images/41316928/f7f5587c77587cc8ae5eb50e39defcbcc3acaa88",
+)
 EVENT_PAGE_PATHS = ("/sale/", "/category/", "/steamawards/")
 PROFILE_PREVIEW_INTERVAL_SECONDS = 5
 PROFILE_PREVIEW_ATTEMPTS = 3
@@ -73,11 +76,11 @@ def keep_app_fields(app_info: dict[str, Any]) -> dict[str, Any]:
 
 def share_image(page: str) -> str | None:
     """
-    The picture a store page shares on social media, without its cache-busting query, or None for the store's usual
-    picture.
+    The picture a store page shares on social media, without its cache-busting query. None for the store's usual
+    picture and for the plain Steam logo a fest's category page shares once the fest is over.
     """
     image = re.search(r'<meta property="og:image" content="([^"]*)"', page)
-    if not image or DEFAULT_SHARE_IMAGE in image.group(1):
+    if not image or any(generic in image.group(1) for generic in GENERIC_SHARE_IMAGES):
         return None
     return html.unescape(image.group(1)).split("?")[0]
 
@@ -252,8 +255,8 @@ class SteamFetcher:
         """
         The titled artwork of the page one of Steam's events leads to: a fest's sale or category page, or the Steam
         Awards' nominations. An event's store page leads there while the event has a page, and to the front page
-        otherwise. A fest's category page shares the fest's artwork only while the fest is on and the category's plain
-        Steam logo after, so this is only asked until an event's artwork is found.
+        otherwise. A fest's category page shares the fest's artwork only while the fest is on and the plain Steam logo
+        after, which counts as none, so this is asked until an event's artwork is found.
 
         Args:
             app_id (int): The event's app ID.
