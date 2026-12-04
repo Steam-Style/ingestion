@@ -2,6 +2,7 @@
 Handles ingestion of Steam item data, including image processing and vector database management.
 """
 import logging
+import re
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
+import requests
 from PIL import Image
 from qdrant_client import QdrantClient, models
 from steam_style_embeddings import ColorEmbedder
@@ -34,6 +36,7 @@ heartbeat_file = Path("/tmp/heartbeat")
 MIN_LISTING_COVERAGE = 0.99
 AVAILABILITY_BATCH_SIZE = 1000
 GAME_PROFILE_CLASS = 8
+SALE_APP_TYPE = "Config"
 
 PAYLOAD_INDEXES: dict[str, models.PayloadSchemaType | models.TextIndexParams] = {
     "timestamps.created_at": models.PayloadSchemaType.DATETIME,
@@ -531,18 +534,84 @@ def update_listing_state(
         sum(len(item_ids) for item_ids in profile_changes.values()))
 
 
-def update_apps(client: QdrantClient, apps: dict[Any, dict[str, Any]]) -> None:
+def current_sale_art(fetcher: SteamFetcher, events: dict[int, str]) -> dict[int, str]:
+    """
+    The titled artwork of the seasonal sale that's on, by the app Steam made for the sale. Steam names those apps by the
+    year a sale starts, like "Winter Sale 2025", so a Winter Sale still on in January belongs to the year before. Empty
+    outside the sales, and until the sale's app has listed items.
+    """
+    try:
+        sale = fetcher.get_sale_art()
+    except requests.RequestException as error:
+        logger.warning("Could not read the store's front page: %s", error)
+        return {}
+    if sale is None:
+        return {}
+
+    season, image = sale
+    today = datetime.now(UTC)
+    year = today.year - 1 if season == "Winter" and today.month < 6 else today.year
+    name = re.compile(rf"\b{season} Sale\b.*\b{year}\b")
+    for app_id, app_name in events.items():
+        if name.search(app_name):
+            return {app_id: image}
+
+    logger.info("The %s Sale %d is on, but its app has no listed items yet", season, year)
+    return {}
+
+
+def find_event_art(
+    fetcher: SteamFetcher, apps: dict[Any, dict[str, Any]], stored: dict[int, dict[str, Any]],
+) -> dict[int, str]:
+    """
+    New titled artwork for Steam's events, by app, saved so the site can keep showing it after an event ends. A
+    seasonal sale's comes from the front page while the sale is on. Other events, like fests and the Steam Awards, get
+    the picture of the page their store page leads to, looked up until one is found, since those pages can change or
+    go away later.
+    """
+    events: dict[int, str] = {}
+    for app_id, info in apps.items():
+        common = (info or {}).get("common") or {}
+        if isinstance(app_id, int) and common.get("type") == SALE_APP_TYPE:
+            events[app_id] = common.get("name") or ""
+    art = current_sale_art(fetcher, events)
+
+    for app_id in events:
+        if app_id in art or stored.get(app_id, {}).get("share_image"):
+            continue
+        try:
+            image = fetcher.get_event_page_art(app_id)
+        except requests.RequestException as error:
+            logger.warning("Could not read the store page of event %d: %s", app_id, error)
+            continue
+        if image:
+            art[app_id] = image
+
+    for app_id, image in art.items():
+        if stored.get(app_id, {}).get("share_image") != image:
+            logger.info("Found the artwork of %s: %s", events[app_id], image)
+    return art
+
+
+def update_apps(client: QdrantClient, fetcher: SteamFetcher) -> None:
     """
     Keeps the apps collection up to date: one point per app with listed items, holding its name, its type, like Game or
     Config for Steam's sale events, and the content descriptors Steam gives it, which the API uses to leave out adult
-    content. The collection has no vectors, so writing to it is cheap, and only apps that changed are written. Apps that
-    no longer have listed items stay, since their items do too.
+    content. Events also keep their titled artwork once it's found, and the day they started when it was set by hand
+    for past events whose items don't tell it. The collection has no vectors, so writing to it is cheap, and only apps
+    that changed are written. Apps that no longer have listed items stay, since their items do too.
     """
     if not client.collection_exists(collection_name=settings.APPS_COLLECTION_NAME):
         client.create_collection(collection_name=settings.APPS_COLLECTION_NAME, vectors_config={})
 
+    stored = {
+        int(point.id): point.payload or {}
+        for point in scroll_points(client, with_payload=True, collection_name=settings.APPS_COLLECTION_NAME)
+    }
+    art = find_event_art(fetcher, fetcher.apps, stored)
+
     wanted: dict[int, dict[str, Any]] = {}
-    for app_id, info in apps.items():
+    for app_id, info in fetcher.apps.items():
         if not isinstance(app_id, int):
             continue
         common = (info or {}).get("common") or {}
@@ -552,11 +621,11 @@ def update_apps(client: QdrantClient, apps: dict[Any, dict[str, Any]]) -> None:
             "type": common.get("type"),
             "content_descriptors": common.get("content_descriptors") or [],
         }
+        if share_image := art.get(app_id) or stored.get(app_id, {}).get("share_image"):
+            wanted[app_id]["share_image"] = share_image
+        if started_on := stored.get(app_id, {}).get("started_on"):
+            wanted[app_id]["started_on"] = started_on
 
-    stored = {
-        int(point.id): point.payload or {}
-        for point in scroll_points(client, with_payload=True, collection_name=settings.APPS_COLLECTION_NAME)
-    }
     changed = [
         models.PointStruct(id=app_id, vector={}, payload=payload)
         for app_id, payload in wanted.items()
@@ -610,7 +679,7 @@ def run_cycle(client: QdrantClient, fetcher: SteamFetcher, executor: ThreadPoolE
     update_listing_state(client, listed, fetcher.total_count, separately_sold, game_profiles)
 
     try:
-        update_apps(client, fetcher.apps)
+        update_apps(client, fetcher)
     except Exception:
         logger.exception("Could not update the apps collection")
 

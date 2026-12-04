@@ -1,11 +1,13 @@
 """
 Module to interact with the points shop API.
 """
+import html
 import logging
 import re
 import time
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from gevent import Timeout
@@ -22,6 +24,10 @@ logger = logging.getLogger(__name__)
 API_BASE_URL = "https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1"
 CDN_BASE_URL = "https://shared.fastly.steamstatic.com/community_assets/images"
 PROFILE_THEMES_CSS_URL = "https://community.fastly.steamstatic.com/public/css/skin_1/profilev2.css"
+STORE_FRONT_URL = "https://store.steampowered.com/"
+STORE_APP_URL = "https://store.steampowered.com/app/{app_id}/"
+DEFAULT_SHARE_IMAGE = "store/home/store_home_share"
+EVENT_PAGE_PATHS = ("/sale/", "/category/", "/steamawards/")
 PROFILE_PREVIEW_INTERVAL_SECONDS = 5
 PROFILE_PREVIEW_ATTEMPTS = 3
 PROFILE_PREVIEW_BACKOFF_SECONDS = 60
@@ -63,6 +69,17 @@ def keep_app_fields(app_info: dict[str, Any]) -> dict[str, Any]:
     descriptors = (common.get("content_descriptors") or {}).values()
     kept["content_descriptors"] = sorted({int(value) for value in descriptors if str(value).isdigit()})
     return {"common": kept}
+
+
+def share_image(page: str) -> str | None:
+    """
+    The picture a store page shares on social media, without its cache-busting query, or None for the store's usual
+    picture.
+    """
+    image = re.search(r'<meta property="og:image" content="([^"]*)"', page)
+    if not image or DEFAULT_SHARE_IMAGE in image.group(1):
+        return None
+    return html.unescape(image.group(1)).split("?")[0]
 
 
 class SteamFetcher:
@@ -211,6 +228,47 @@ class SteamFetcher:
                 return item_ids, total_count
 
             cursor = response_data["next_cursor"]
+
+    def get_sale_art(self) -> tuple[str, str] | None:
+        """
+        Which seasonal sale is on and its titled artwork, read from the store's front page. During its Spring, Summer,
+        Autumn and Winter sales, Steam's front page says which sale is on in its description and shares the sale's
+        artwork instead of its usual picture. Outside them there's none.
+
+        Returns:
+            Optional[tuple[str, str]]: The season, like "Summer", and the artwork's address, or None.
+
+        Raises:
+            requests.RequestException: If the front page could not be fetched.
+        """
+        response = self.session.get(STORE_FRONT_URL, params={"l": "english"}, timeout=30)
+        response.raise_for_status()
+        description = re.search(r'<meta name="Description" content="([^"]*)"', response.text)
+        season = description and re.search(r"\bSteam (Spring|Summer|Autumn|Winter) Sale is on\b", description.group(1))
+        image = share_image(response.text)
+        return (season.group(1), image) if season and image else None
+
+    def get_event_page_art(self, app_id: int) -> str | None:
+        """
+        The titled artwork of the page one of Steam's events leads to: a fest's sale or category page, or the Steam
+        Awards' nominations. An event's store page leads there while the event has a page, and to the front page
+        otherwise. A fest's category page shares the fest's artwork only while the fest is on and the category's plain
+        Steam logo after, so this is only asked until an event's artwork is found.
+
+        Args:
+            app_id (int): The event's app ID.
+
+        Returns:
+            Optional[str]: The artwork's address, or None.
+
+        Raises:
+            requests.RequestException: If the store page could not be fetched.
+        """
+        response = self.session.get(STORE_APP_URL.format(app_id=app_id), params={"l": "english"}, timeout=30)
+        response.raise_for_status()
+        if not urlparse(response.url).path.startswith(EVENT_PAGE_PATHS):
+            return None
+        return share_image(response.text)
 
     def _get_app_info(self, app_id: int | None) -> dict[str, Any] | None:
         """
